@@ -1,0 +1,9 @@
+package com.sunny.trading.api.request;
+
+import jakarta.validation.constraints.NotBlank;
+
+public record LoginRequest(
+        @NotBlank String userId,
+        @NotBlank String password
+) {
+}

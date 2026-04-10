@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: trading-postgres
+    environment:
+      POSTGRES_DB: trading_app
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: trading
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d trading_app"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: trading-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: trading-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/trading_app
+      SPRING_DATASOURCE_USERNAME: trading
+      SPRING_DATASOURCE_PASSWORD: trading
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      TRADING_BOOTSTRAP_ADMIN_USER_ID: admin
+      TRADING_BOOTSTRAP_ADMIN_EMAIL: admin@trading.local
+      TRADING_BOOTSTRAP_ADMIN_PASSWORD: admin12345
+      TRADING_SECURITY_JWT_SECRET: local-development-secret-key-change-me-please-32
+      TRADING_SECURITY_JWT_ISSUER: trading-app
+      TRADING_SECURITY_JWT_ACCESS_TOKEN_TTL_MINUTES: 60
+    ports:
+      - "8080:8080"
+
+volumes:
+  postgres-data:
+  redis-data:
