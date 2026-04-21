@@ -1,6 +1,7 @@
 package com.sunny.trading.service;
 
 import com.sunny.trading.api.request.DepositFundsRequest;
+import com.sunny.trading.api.request.WithdrawFundsRequest;
 import com.sunny.trading.domain.LedgerEntry;
 import com.sunny.trading.domain.LedgerEntryType;
 import com.sunny.trading.domain.Wallet;
@@ -37,6 +38,16 @@ public class WalletService {
     }
 
     @Transactional
+    public Wallet withdraw(WithdrawFundsRequest request) {
+        userAccountService.get(request.userId());
+        Wallet wallet = get(request.userId());
+        wallet.debit(request.amount());
+        Wallet savedWallet = walletRepository.save(wallet);
+        recordLedgerEntry(request.userId(), LedgerEntryType.CASH_WITHDRAWAL, request.amount().negate(), savedWallet.getAvailableCash(), null);
+        return savedWallet;
+    }
+
+    @Transactional
     public void debitForBuyOrder(String userId, BigDecimal amount, UUID orderId) {
         Wallet wallet = get(userId);
         wallet.debit(amount);
@@ -51,6 +62,30 @@ public class WalletService {
         wallet.credit(amount);
         Wallet savedWallet = walletRepository.save(wallet);
         recordLedgerEntry(userId, LedgerEntryType.ORDER_SELL_CREDIT, amount, savedWallet.getAvailableCash(), orderId);
+    }
+
+    @Transactional
+    public void holdCashForOrder(String userId, BigDecimal amount, UUID orderId) {
+        Wallet wallet = get(userId);
+        wallet.hold(amount);
+        Wallet savedWallet = walletRepository.save(wallet);
+        recordLedgerEntry(userId, LedgerEntryType.CASH_HOLD, amount.negate(), savedWallet.getAvailableCash(), orderId);
+    }
+
+    @Transactional
+    public void releaseHeldCashForOrder(String userId, BigDecimal amount, UUID orderId) {
+        Wallet wallet = get(userId);
+        wallet.release(amount);
+        Wallet savedWallet = walletRepository.save(wallet);
+        recordLedgerEntry(userId, LedgerEntryType.CASH_RELEASE, amount, savedWallet.getAvailableCash(), orderId);
+    }
+
+    @Transactional
+    public void consumeHeldCashForOrder(String userId, BigDecimal amount, UUID orderId) {
+        Wallet wallet = get(userId);
+        wallet.consumeHeld(amount);
+        Wallet savedWallet = walletRepository.save(wallet);
+        recordLedgerEntry(userId, LedgerEntryType.HELD_CASH_CONSUMED, amount.negate(), savedWallet.getAvailableCash(), orderId);
     }
 
     public Wallet get(String userId) {

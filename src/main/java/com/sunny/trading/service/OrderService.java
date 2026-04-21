@@ -1,8 +1,10 @@
 package com.sunny.trading.service;
 
 import com.sunny.trading.api.request.PlaceOrderRequest;
+import com.sunny.trading.api.request.ExecuteOrderRequest;
 import com.sunny.trading.domain.MarketPrice;
 import com.sunny.trading.domain.OrderSide;
+import com.sunny.trading.domain.OrderStatus;
 import com.sunny.trading.domain.OrderType;
 import com.sunny.trading.domain.TradeOrder;
 import com.sunny.trading.repository.HoldingRepository;
@@ -12,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class OrderService {
@@ -42,7 +45,14 @@ public class OrderService {
     }
 
     @Transactional
-    public TradeOrder place(PlaceOrderRequest request) {
+    public TradeOrder place(PlaceOrderRequest request, String idempotencyKey) {
+        String normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
+        TradeOrder existingOrder = tradeOrderRepository.findByUserIdAndIdempotencyKey(request.userId(), normalizedIdempotencyKey)
+                .orElse(null);
+        if (existingOrder != null) {
+            return existingOrder;
+        }
+
         userAccountService.get(request.userId());
         instrumentService.get(request.symbol());
         validateLimitOrder(request);
@@ -50,6 +60,7 @@ public class OrderService {
         TradeOrder order = new TradeOrder(
                 request.userId(),
                 request.symbol(),
+                normalizedIdempotencyKey,
                 request.side(),
                 request.orderType(),
                 request.quantity(),
@@ -57,34 +68,150 @@ public class OrderService {
         );
 
         MarketPrice marketPrice = marketDataService.get(request.symbol());
+        order.markValidated();
         if (request.side() == OrderSide.SELL) {
             validateSellQuantity(request);
         }
 
-        BigDecimal executionPrice = request.orderType() == OrderType.MARKET
-                ? marketPrice.getLastTradedPrice()
-                : request.limitPrice();
-        order.execute(executionPrice);
-        TradeOrder savedOrder = tradeOrderRepository.save(order);
-        BigDecimal orderValue = executionPrice.multiply(BigDecimal.valueOf(request.quantity()));
-        if (request.side() == OrderSide.BUY) {
-            walletService.debitForBuyOrder(request.userId(), orderValue, savedOrder.getOrderId());
+        if (shouldPlaceWithoutExecution(request, marketPrice)) {
+            BigDecimal reservedCash = calculateReservedCash(request);
+            order.place(reservedCash);
+            TradeOrder savedOrder = tradeOrderRepository.save(order);
+            if (request.side() == OrderSide.BUY && reservedCash.compareTo(BigDecimal.ZERO) > 0) {
+                walletService.holdCashForOrder(request.userId(), reservedCash, savedOrder.getOrderId());
+            }
+            return savedOrder;
         }
-        portfolioService.applyExecutedOrder(savedOrder);
-        if (request.side() == OrderSide.SELL) {
-            walletService.creditForSellOrder(request.userId(), orderValue, savedOrder.getOrderId());
-        }
-        return savedOrder;
+
+        return executeOrder(order, marketPriceExecutionPrice(request, marketPrice));
     }
 
     public List<TradeOrder> listByUser(String userId) {
         return tradeOrderRepository.findByUserIdOrderByCreatedAtDesc(userId);
     }
 
+    @Transactional
+    public TradeOrder cancel(String userId, UUID orderId) {
+        TradeOrder order = tradeOrderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
+        if (!order.getUserId().equals(userId)) {
+            throw new IllegalArgumentException("Order does not belong to user: " + userId);
+        }
+        if (order.getSide() == OrderSide.BUY && order.getReservedCash() != null && order.getReservedCash().compareTo(BigDecimal.ZERO) > 0) {
+            walletService.releaseHeldCashForOrder(userId, order.getReservedCash(), order.getOrderId());
+        }
+        order.cancel();
+        return tradeOrderRepository.save(order);
+    }
+
+    @Transactional
+    public TradeOrder executeOpenOrder(UUID orderId, ExecuteOrderRequest request) {
+        TradeOrder order = tradeOrderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
+        if (order.getStatus() != OrderStatus.PLACED && order.getStatus() != OrderStatus.PARTIALLY_FILLED) {
+            throw new IllegalArgumentException("Only open orders can be executed");
+        }
+        if (request.quantity() > order.getRemainingQuantity()) {
+            throw new IllegalArgumentException("Execution quantity exceeds remaining quantity");
+        }
+
+        order.applyExecution(request.quantity(), request.executionPrice());
+        TradeOrder savedOrder = tradeOrderRepository.save(order);
+        BigDecimal executedValue = request.executionPrice().multiply(BigDecimal.valueOf(request.quantity()));
+
+        if (order.getSide() == OrderSide.BUY) {
+            handleBuyOrderExecution(savedOrder, request.quantity(), executedValue, request.executionPrice());
+        } else {
+            handleSellOrderExecution(savedOrder, request.quantity(), executedValue);
+        }
+
+        return tradeOrderRepository.save(savedOrder);
+    }
+
     private void validateLimitOrder(PlaceOrderRequest request) {
         if (request.orderType() == OrderType.LIMIT && request.limitPrice() == null) {
             throw new IllegalArgumentException("Limit price is required for LIMIT orders");
         }
+    }
+
+    private TradeOrder executeOrder(TradeOrder order, BigDecimal executionPrice) {
+        order.applyExecution(order.getQuantity(), executionPrice);
+        TradeOrder savedOrder = tradeOrderRepository.save(order);
+        BigDecimal orderValue = executionPrice.multiply(BigDecimal.valueOf(order.getQuantity()));
+        if (order.getSide() == OrderSide.BUY) {
+            walletService.debitForBuyOrder(order.getUserId(), orderValue, savedOrder.getOrderId());
+            portfolioService.applyExecutedOrder(savedOrder, order.getQuantity());
+        }
+        if (order.getSide() == OrderSide.SELL) {
+            portfolioService.applyExecutedOrder(savedOrder, order.getQuantity());
+            walletService.creditForSellOrder(order.getUserId(), orderValue, savedOrder.getOrderId());
+        }
+        return savedOrder;
+    }
+
+    private void handleBuyOrderExecution(TradeOrder order, long executedQuantity, BigDecimal executedValue, BigDecimal executionPrice) {
+        if (order.getOrderType() == OrderType.LIMIT) {
+            BigDecimal reservedSlice = order.getLimitPrice().multiply(BigDecimal.valueOf(executedQuantity));
+            walletService.consumeHeldCashForOrder(order.getUserId(), executedValue, order.getOrderId());
+            BigDecimal releaseAmount = reservedSlice.subtract(executedValue);
+            if (releaseAmount.compareTo(BigDecimal.ZERO) > 0) {
+                walletService.releaseHeldCashForOrder(order.getUserId(), releaseAmount, order.getOrderId());
+            }
+            BigDecimal remainingReservedCash = order.getReservedCash() == null
+                    ? BigDecimal.ZERO
+                    : order.getReservedCash().subtract(reservedSlice);
+            if (remainingReservedCash.compareTo(BigDecimal.ZERO) < 0) {
+                remainingReservedCash = BigDecimal.ZERO;
+            }
+            if (order.getRemainingQuantity() == 0 && remainingReservedCash.compareTo(BigDecimal.ZERO) > 0) {
+                walletService.releaseHeldCashForOrder(order.getUserId(), remainingReservedCash, order.getOrderId());
+                remainingReservedCash = BigDecimal.ZERO;
+            }
+            order.updateReservedCash(remainingReservedCash);
+        } else {
+            walletService.debitForBuyOrder(order.getUserId(), executedValue, order.getOrderId());
+        }
+        portfolioService.applyExecutedOrder(order, executedQuantity);
+    }
+
+    private void handleSellOrderExecution(TradeOrder order, long executedQuantity, BigDecimal executedValue) {
+        portfolioService.applyExecutedOrder(order, executedQuantity);
+        walletService.creditForSellOrder(order.getUserId(), executedValue, order.getOrderId());
+    }
+
+    private boolean shouldPlaceWithoutExecution(PlaceOrderRequest request, MarketPrice marketPrice) {
+        if (request.orderType() == OrderType.MARKET) {
+            return false;
+        }
+
+        BigDecimal marketPriceValue = marketPrice.getLastTradedPrice();
+        if (request.side() == OrderSide.BUY) {
+            return request.limitPrice().compareTo(marketPriceValue) < 0;
+        }
+        return request.limitPrice().compareTo(marketPriceValue) > 0;
+    }
+
+    private BigDecimal marketPriceExecutionPrice(PlaceOrderRequest request, MarketPrice marketPrice) {
+        return request.orderType() == OrderType.MARKET
+                ? marketPrice.getLastTradedPrice()
+                : request.limitPrice();
+    }
+
+    private BigDecimal calculateReservedCash(PlaceOrderRequest request) {
+        if (request.side() != OrderSide.BUY || request.orderType() != OrderType.LIMIT) {
+            return BigDecimal.ZERO;
+        }
+        return request.limitPrice().multiply(BigDecimal.valueOf(request.quantity()));
+    }
+
+    private String normalizeIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("X-Idempotency-Key header is required");
+        }
+        if (idempotencyKey.length() > 120) {
+            throw new IllegalArgumentException("X-Idempotency-Key must be 120 characters or fewer");
+        }
+        return idempotencyKey.trim();
     }
 
     private void validateSellQuantity(PlaceOrderRequest request) {

@@ -10,15 +10,31 @@ public record HoldingResponse(
         String userId,
         String symbol,
         long quantity,
-        BigDecimal averagePrice
+        BigDecimal averagePrice,
+        BigDecimal realizedPnl,
+        BigDecimal currentMarketPrice,
+        BigDecimal marketValue,
+        BigDecimal unrealizedPnl,
+        BigDecimal totalPnl
 ) {
-    public static HoldingResponse from(Holding holding) {
+    public static HoldingResponse from(
+            Holding holding,
+            BigDecimal currentMarketPrice,
+            BigDecimal marketValue,
+            BigDecimal unrealizedPnl,
+            BigDecimal totalPnl
+    ) {
         return new HoldingResponse(
                 holding.getHoldingId(),
                 holding.getUserId(),
                 holding.getSymbol(),
                 holding.getQuantity(),
-                holding.getAveragePrice()
+                holding.getAveragePrice(),
+                holding.getRealizedPnl(),
+                currentMarketPrice,
+                marketValue,
+                unrealizedPnl,
+                totalPnl
         );
     }
 }

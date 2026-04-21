@@ -163,7 +163,9 @@ Only `ADMIN` can update prices. Authenticated users can read market data.
 
 ```http
 POST /api/orders
+POST /api/orders/{orderId}/executions
 GET /api/orders/users/{userId}
+DELETE /api/orders/users/{userId}/{orderId}
 ```
 
 Place buy order:
@@ -181,11 +183,41 @@ export USER_TOKEN="<accessToken>"
 ```bash
 curl -H "Authorization: Bearer $USER_TOKEN" \
   -X POST http://localhost:8080/api/orders \
+  -H "X-Idempotency-Key: order-user1-btc-001" \
   -H "Content-Type: application/json" \
   -d '{"userId":"user1","symbol":"BTC-INR","side":"BUY","orderType":"MARKET","quantity":1}'
 ```
 
 Traders can place and view only their own orders. `ADMIN` can operate across users.
+
+Every order placement requires an `X-Idempotency-Key` header. Reusing the same key for the same user returns the existing order instead of creating a duplicate, which protects clients from retry-related double orders.
+
+Order behavior today:
+
+- `MARKET` orders execute immediately.
+- Executable `LIMIT` orders execute immediately.
+- Non-executable `LIMIT` orders remain in `PLACED` status.
+- Open `LIMIT BUY` orders reserve wallet cash as `reservedCash`.
+- `PLACED` or `PARTIALLY_FILLED` orders can receive admin-triggered executions over time.
+- Orders now expose `filledQuantity` and `remainingQuantity`.
+- `PLACED` and `PARTIALLY_FILLED` orders can be cancelled.
+- Cancelling an open `LIMIT BUY` order releases the held cash back to `availableCash`.
+
+Admin execution for an open order:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -X POST http://localhost:8080/api/orders/<orderId>/executions \
+  -H "Content-Type: application/json" \
+  -d '{"quantity":1,"executionPrice":64950.00}'
+```
+
+Cancel an open order:
+
+```bash
+curl -H "Authorization: Bearer $USER_TOKEN" \
+  -X DELETE http://localhost:8080/api/orders/users/user1/<orderId>
+```
 
 ### Portfolio
 
@@ -193,10 +225,23 @@ Traders can place and view only their own orders. `ADMIN` can operate across use
 GET /api/portfolio/users/{userId}/holdings
 ```
 
+Portfolio position responses now include:
+
+- `quantity`
+- `averagePrice`
+- `realizedPnl`
+- `currentMarketPrice`
+- `marketValue`
+- `unrealizedPnl`
+- `totalPnl`
+
+`unrealizedPnl` is calculated from the latest market price when available. `realizedPnl` accumulates when positions are reduced by sell orders.
+
 ### Wallets
 
 ```http
 POST /api/wallets/deposits
+POST /api/wallets/withdrawals
 GET /api/wallets/users/{userId}
 GET /api/wallets/users/{userId}/ledger
 ```
@@ -210,7 +255,22 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
   -d '{"userId":"user1","amount":100000.00}'
 ```
 
+Wallet responses now expose:
+
+- `availableCash`: free cash available for immediate use
+- `heldCash`: cash reserved for open limit buy orders
+- `totalCash`: `availableCash + heldCash`
+
 Traders can view only their own wallet and ledger. `ADMIN` can view all wallets and ledgers.
+
+Withdraw funds as admin:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -X POST http://localhost:8080/api/wallets/withdrawals \
+  -H "Content-Type: application/json" \
+  -d '{"userId":"user1","amount":5000.00}'
+```
 
 ### Price Alerts
 
@@ -287,7 +347,7 @@ localhost:6379
 
 ## Current Limitations
 
-- Orders are simulated and immediately executed.
+- Market orders execute immediately; non-executable limit orders can remain open and be cancelled.
 - No real exchange or broker API is connected.
 - Wallet cash checks and ledger entries exist, but margin, advanced settlement, and full accounting are not added yet.
 - Redis is provisioned for future scaling but not heavily used yet.
@@ -346,11 +406,13 @@ Goal: move from simulated trading to a realistic order-management core.
 
 - Done: add wallet/funds ledger and block funds before buy order execution.
 - Done: add ledger entries for cash deposits, buy debits, and sell credits.
-- Add wallet withdrawal and cash hold/release flow.
-- Add order lifecycle: `CREATED`, `VALIDATED`, `PLACED`, `PARTIALLY_FILLED`, `EXECUTED`, `CANCELLED`, `REJECTED`.
-- Add idempotency keys for order placement to prevent duplicate orders.
-- Add order cancellation API.
-- Add holdings and positions with realized/unrealized P&L.
+- Done: add idempotency keys for order placement to prevent duplicate orders.
+- Done: add richer order lifecycle with `VALIDATED`, `PLACED`, `EXECUTED`, and `CANCELLED`.
+- Done: add order cancellation API for open placed orders.
+- Done: add wallet cash hold/release flow for open limit buy orders.
+- Done: add wallet withdrawal flow.
+- Done: add holdings and positions with realized/unrealized P&L.
+- Done: add partial fill support and richer exchange/broker execution semantics.
 - Add optimistic locking on wallet, holdings, and orders.
 - Add clear validation for limit order trigger rules.
 
@@ -390,7 +452,6 @@ Goal: split only after the monolith boundaries are stable.
 1. Add Testcontainers integration tests for PostgreSQL and Redis.
 2. Add controller/security tests for admin vs trader access.
 3. Add refresh tokens and account lock fields.
-4. Add idempotency key support for order placement.
-5. Add order cancellation and richer order lifecycle states.
-6. Add wallet cash hold/release flow.
-7. Add outbox events.
+4. Add optimistic locking on holdings and order update paths where needed.
+5. Add outbox events.
+6. Add Testcontainers integration tests for wallet/order execution flows.
