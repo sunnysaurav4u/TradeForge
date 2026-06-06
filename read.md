@@ -1,5 +1,112 @@
 # Trading App
 
+## Session Handoff
+
+Use this section first in the next session. It is intentionally compact and current.
+
+- Project root: `/Users/sunnysaurav/Documents/com.sunny.notificationservice`
+- Git branch: `codex/production-upgrade`
+- Remote: `origin = https://github.com/sunnysaurav4u/TradeForge`
+- Current HEAD: `9e577a3`
+- Working tree status: clean at the time this note was updated
+- Main package: `com.sunny.trading`
+- App type: Spring Boot monolith designed to split later into microservices
+- Infra today: PostgreSQL + Redis via `docker-compose.yml`
+- Auth today: JWT access tokens plus refresh tokens with Spring Security, roles `ADMIN` and `TRADER`
+- Persistence today: Spring Data JPA + Flyway, `ddl-auto=validate`
+- Eventing today: in-process Spring events plus a transactional outbox
+- Build status last verified: `mvn test` passed on June 6, 2026 with `24` tests run and `13` skipped because Docker was not reachable from this shell
+
+### What Is Already Done
+
+- Spring Boot migration from the original notification prototype
+- Dockerfile and `docker-compose.yml`
+- PostgreSQL persistence and Flyway migrations
+- JWT login flow and role-based authorization
+- Users, instruments, market data, alerts, notifications
+- Wallets, ledger entries, deposits, withdrawals
+- Order idempotency via `X-Idempotency-Key`
+- Market and limit order flows
+- Open-order cancellation
+- Cash hold and release for open limit buys
+- Partial fills with admin execution endpoint
+- Holdings with realized and unrealized P&L
+- DTO responses, global error handler, correlation id logging, Swagger
+- Web-layer authorization tests for `ADMIN` vs `TRADER`
+- Testcontainers-backed trading flow tests for wallet/order/portfolio paths
+- Testcontainers coverage now includes partial buys, sell execution, open-order cancellation, idempotency, and alert-triggered notifications
+- Optimistic locking added for `wallets`, `holdings`, and `trade_orders`
+- Concurrency tests now verify stale wallet, holding, and order updates are rejected
+- Transactional outbox added for market data, orders, wallets, alerts, and notifications
+- Scheduled outbox publisher added with manual integration-test coverage for pending-to-published flow
+- Testcontainers upgraded to `1.21.4` so Docker Desktop 29 works correctly
+- Fixed missing Flyway migration for `trade_orders.filled_quantity`
+- Fixed partial-fill portfolio accounting so each fill applies its actual execution price
+- Refresh token persistence added with rotation on `POST /api/auth/refresh`
+- Failed login tracking added on `user_accounts.failed_login_attempts`
+- Account lockout added after configured failed login attempts
+- `enabled` and `locked` account states added to `user_accounts`
+- `ADMIN` can now manage user account status through `PUT /api/users/{userId}/status`
+- WebMvc coverage now includes admin-only user status updates
+- Security audit events now persist to `security_audit_events`
+- Explicit logout added on `POST /api/auth/logout`
+- `ADMIN` can revoke all refresh tokens for a user through `DELETE /api/users/{userId}/refresh-tokens`
+- `ADMIN` can inspect persisted audit events through `GET /api/security-audit-events`
+- Disabled and locked accounts now return auth-specific error codes instead of falling through as server errors
+- Traders can now list their own refresh-token sessions through `GET /api/auth/sessions`
+- Traders can now revoke one of their own sessions through `DELETE /api/auth/sessions/{refreshTokenId}`
+- Refresh-token sessions now capture request metadata: `createdIpAddress` and `createdUserAgent`
+- Security audit events now capture request metadata: `ipAddress` and `userAgent`
+- Security audit `details` are now structured JSON payloads instead of plain strings
+- Scheduled security-audit retention cleanup is now available through app config
+- Expired security audit events are now archived into `security_audit_event_archive` before deletion
+- `ADMIN` can inspect archived audit events through `GET /api/security-audit-events/archive`
+- Traders can now assign friendly labels to their own refresh-token sessions through `PUT /api/auth/sessions/{refreshTokenId}/label`
+- Archived security audit events can now be exported to newline-delimited JSON files through `POST /api/security-audit-events/archive/exports`
+- Scheduled archive export is now configurable in the app config
+
+### Important Current Gaps
+
+- Docker-backed integration tests run when Docker is healthy, but are currently skipped from this shell because Testcontainers cannot reach the Docker socket
+- No external archival destination exists yet; archival is currently database-backed rather than object-storage-backed
+- There is still no notion of a “current session” shortcut action such as rename-this-session or revoke-all-other-sessions
+- Archive export is currently filesystem-based rather than object-storage- or warehouse-based
+- No broker or exchange integration yet
+- Redis is provisioned but not meaningfully used yet
+- Reliability is still weaker than feature coverage
+
+### Switched Next Phase Plan
+
+The next phase is now focused on reliability and test hardening before adding more domain features.
+
+#### Immediate next implementation order
+
+1. Add a cloud/object-storage or warehouse-backed archive sink instead of only filesystem export.
+2. Add more session-management UX, for example revoke-all-other-sessions or mark current session.
+3. After that, decide whether to wire the outbox publisher to Kafka/Redis Streams or keep it DB-backed for longer.
+
+#### Concrete next plans
+
+1. Add `POST /api/auth/sessions/revoke-others` so a trader can keep the current session and revoke every other active refresh-token session.
+2. Add `isCurrentSession` support to session responses so the UI can clearly mark the token/session tied to the current authenticated context.
+3. Extend archive export from local JSONL files to a pluggable sink abstraction, starting with a filesystem implementation and preparing an object-storage implementation next.
+4. Add export history visibility for admins, including last export batch id, exported row count, and export timestamp.
+5. After the archive/export path is stronger, revisit the outbox and decide whether Kafka or Redis Streams is the right next reliability step.
+
+#### Why this plan changed
+
+- Core trading behavior is already broad enough to justify test coverage first.
+- More features without integration tests will increase regression risk quickly.
+- Reliability work is now in a much better place, so a stronger export sink and a few final session-management ergonomics are the next highest-value moves.
+
+### Resume Checklist For Next Session
+
+1. Read this file first.
+2. Run `mvn test`.
+3. Start infra with `docker compose up -d postgres redis` if runtime verification is needed.
+4. Run `mvn test` to verify both WebMvc and Testcontainers suites stay green.
+5. Begin with `revoke all other sessions` and `current session` markers unless the priority shifts to external archive sink work.
+
 This project is now a Spring Boot trading-platform foundation inspired by apps like Kite. It is not a real broker integration yet; it provides the backend building blocks for instruments, market prices, users, orders, holdings, alerts, and notifications.
 
 ## Tech Stack
@@ -86,7 +193,7 @@ TRADING_SECURITY_JWT_ISSUER
 TRADING_SECURITY_JWT_ACCESS_TOKEN_TTL_MINUTES
 ```
 
-Login to get a token:
+Login to get access and refresh tokens:
 
 ```bash
 curl -X POST http://localhost:8080/api/auth/login \
@@ -100,6 +207,53 @@ Use the `accessToken` value from the response:
 export ADMIN_TOKEN="<accessToken>"
 ```
 
+Refresh an expired access token:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{"refreshToken":"<refreshToken>"}'
+```
+
+Logout by revoking a refresh token:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/logout \
+  -H "Content-Type: application/json" \
+  -d '{"refreshToken":"<refreshToken>"}'
+```
+
+List your current refresh-token sessions:
+
+```bash
+curl -H "Authorization: Bearer $USER_TOKEN" \
+  http://localhost:8080/api/auth/sessions
+```
+
+Each session response now includes:
+
+```text
+createdIpAddress
+createdUserAgent
+deviceLabel
+```
+
+Revoke one of your own sessions:
+
+```bash
+curl -H "Authorization: Bearer $USER_TOKEN" \
+  -X DELETE http://localhost:8080/api/auth/sessions/<refreshTokenId>
+```
+
+Update a friendly session label:
+
+```bash
+curl -H "Authorization: Bearer $USER_TOKEN" \
+  -X PUT http://localhost:8080/api/auth/sessions/<refreshTokenId>/label \
+  -H "Content-Type: application/json" \
+  -d '{"deviceLabel":"Work Laptop"}'
+```
+
 ## REST APIs
 
 ### Users
@@ -108,6 +262,8 @@ export ADMIN_TOKEN="<accessToken>"
 POST /api/users
 GET /api/users
 GET /api/users/{userId}
+PUT /api/users/{userId}/status
+DELETE /api/users/{userId}/refresh-tokens
 ```
 
 Create user:
@@ -120,6 +276,75 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 ```
 
 Only `ADMIN` can create and list users. A trader can fetch their own user profile.
+
+Update user status:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -X PUT http://localhost:8080/api/users/user1/status \
+  -H "Content-Type: application/json" \
+  -d '{"enabled":true,"locked":false}'
+```
+
+Only `ADMIN` can update `enabled` and `locked`. Unlocking also resets failed login attempts.
+
+Revoke all refresh tokens for a user:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -X DELETE http://localhost:8080/api/users/user1/refresh-tokens
+```
+
+### Security Audit
+
+```http
+GET /api/security-audit-events
+GET /api/security-audit-events?userId={userId}
+GET /api/security-audit-events/archive
+GET /api/security-audit-events/archive?userId={userId}
+POST /api/security-audit-events/archive/exports
+```
+
+Read security audit events:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  http://localhost:8080/api/security-audit-events?userId=user1
+```
+
+Read archived security audit events:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  http://localhost:8080/api/security-audit-events/archive?userId=user1
+```
+
+Export archived security audit events:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -X POST http://localhost:8080/api/security-audit-events/archive/exports
+```
+
+Each audit event response now includes:
+
+```text
+details
+ipAddress
+userAgent
+```
+
+Retention settings:
+
+```text
+TRADING_SECURITY_AUDIT_RETENTION_ENABLED
+TRADING_SECURITY_AUDIT_RETENTION_DAYS
+TRADING_SECURITY_AUDIT_RETENTION_FIXED_DELAY_MS
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_ENABLED
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_DIRECTORY
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_SCHEDULER_ENABLED
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_FIXED_DELAY_MS
+```
 
 ### Instruments
 
@@ -416,10 +641,18 @@ Goal: move from simulated trading to a realistic order-management core.
 - Add optimistic locking on wallet, holdings, and orders.
 - Add clear validation for limit order trigger rules.
 
-### Phase 4: Event-Driven Reliability
+### Phase 4: Event-Driven Reliability And Test Hardening
 
 Goal: prepare for scaling and later microservices.
 
+- Done: add controller/security tests for admin vs trader access.
+- Done: add Testcontainers-backed trading flow tests for wallet/order/portfolio paths.
+- Done: upgrade Testcontainers to `1.21.4` for current Docker Desktop compatibility.
+- Done: validate that the Docker-backed integration tests execute successfully.
+- Done: expand Testcontainers integration tests for sell, cancellation, and alert-trigger scenarios.
+- Done: add optimistic locking for wallet, holdings, and trade orders.
+- Done: validate optimistic locking with stale-update integration tests.
+- Note: in environments without Docker, those Testcontainers tests still skip automatically instead of breaking the build.
 - Add outbox table for reliable event publishing.
 - Move internal Spring events to Kafka, RabbitMQ, or Redis Streams.
 - Add retry and dead-letter queue behavior for notification delivery.
@@ -449,9 +682,5 @@ Goal: split only after the monolith boundaries are stable.
 
 ### Next Recommended Implementation Order
 
-1. Add Testcontainers integration tests for PostgreSQL and Redis.
-2. Add controller/security tests for admin vs trader access.
-3. Add refresh tokens and account lock fields.
-4. Add optimistic locking on holdings and order update paths where needed.
-5. Add outbox events.
-6. Add Testcontainers integration tests for wallet/order execution flows.
+1. Add outbox events.
+2. Add refresh tokens and account lock fields.

@@ -6,6 +6,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -32,6 +33,9 @@ public class Holding {
 
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal realizedPnl;
+
+    @Version
+    private long version;
 
     protected Holding() {
     }
@@ -91,5 +95,9 @@ public class Holding {
 
     public BigDecimal getRealizedPnl() {
         return realizedPnl;
+    }
+
+    public long getVersion() {
+        return version;
     }
 }

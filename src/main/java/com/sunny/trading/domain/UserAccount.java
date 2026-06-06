@@ -28,6 +28,15 @@ public class UserAccount {
     @Column(nullable = false)
     private UserRole role;
 
+    @Column(nullable = false)
+    private boolean enabled;
+
+    @Column(nullable = false)
+    private boolean locked;
+
+    @Column(nullable = false)
+    private int failedLoginAttempts;
+
     protected UserAccount() {
     }
 
@@ -37,6 +46,31 @@ public class UserAccount {
         this.fullName = fullName;
         this.passwordHash = passwordHash;
         this.role = role;
+        this.enabled = true;
+        this.locked = false;
+        this.failedLoginAttempts = 0;
+    }
+
+    public void recordSuccessfulLogin() {
+        this.failedLoginAttempts = 0;
+    }
+
+    public void recordFailedLogin(int maxFailedAttempts) {
+        this.failedLoginAttempts += 1;
+        if (this.failedLoginAttempts >= maxFailedAttempts) {
+            this.locked = true;
+        }
+    }
+
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+    }
+
+    public void setLocked(boolean locked) {
+        this.locked = locked;
+        if (!locked) {
+            this.failedLoginAttempts = 0;
+        }
     }
 
     public String getUserId() {
@@ -57,5 +91,17 @@ public class UserAccount {
 
     public UserRole getRole() {
         return role;
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public boolean isLocked() {
+        return locked;
+    }
+
+    public int getFailedLoginAttempts() {
+        return failedLoginAttempts;
     }
 }

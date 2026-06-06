@@ -22,17 +22,21 @@ public class PortfolioService {
     }
 
     public void applyExecutedOrder(TradeOrder order) {
-        applyExecutedOrder(order, order.getQuantity());
+        applyExecutedOrder(order, order.getQuantity(), order.getExecutedPrice());
     }
 
     public void applyExecutedOrder(TradeOrder order, long executedQuantity) {
+        applyExecutedOrder(order, executedQuantity, order.getExecutedPrice());
+    }
+
+    public void applyExecutedOrder(TradeOrder order, long executedQuantity, BigDecimal executionPrice) {
         Holding holding = holdingRepository.findByUserIdAndSymbol(order.getUserId(), order.getSymbol())
-                .orElseGet(() -> new Holding(order.getUserId(), order.getSymbol(), 0, order.getExecutedPrice()));
+                .orElseGet(() -> new Holding(order.getUserId(), order.getSymbol(), 0, executionPrice));
 
         if (order.getSide() == OrderSide.BUY) {
-            holding.add(executedQuantity, order.getExecutedPrice());
+            holding.add(executedQuantity, executionPrice);
         } else {
-            holding.reduce(executedQuantity, order.getExecutedPrice());
+            holding.reduce(executedQuantity, executionPrice);
         }
 
         holdingRepository.save(holding);

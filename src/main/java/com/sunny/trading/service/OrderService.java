@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -25,6 +26,7 @@ public class OrderService {
     private final MarketDataService marketDataService;
     private final PortfolioService portfolioService;
     private final WalletService walletService;
+    private final OutboxService outboxService;
 
     public OrderService(
             TradeOrderRepository tradeOrderRepository,
@@ -33,7 +35,8 @@ public class OrderService {
             InstrumentService instrumentService,
             MarketDataService marketDataService,
             PortfolioService portfolioService,
-            WalletService walletService
+            WalletService walletService,
+            OutboxService outboxService
     ) {
         this.tradeOrderRepository = tradeOrderRepository;
         this.holdingRepository = holdingRepository;
@@ -42,6 +45,7 @@ public class OrderService {
         this.marketDataService = marketDataService;
         this.portfolioService = portfolioService;
         this.walletService = walletService;
+        this.outboxService = outboxService;
     }
 
     @Transactional
@@ -77,6 +81,7 @@ public class OrderService {
             BigDecimal reservedCash = calculateReservedCash(request);
             order.place(reservedCash);
             TradeOrder savedOrder = tradeOrderRepository.save(order);
+            recordOrderEvent(savedOrder, "ORDER_PLACED");
             if (request.side() == OrderSide.BUY && reservedCash.compareTo(BigDecimal.ZERO) > 0) {
                 walletService.holdCashForOrder(request.userId(), reservedCash, savedOrder.getOrderId());
             }
@@ -101,7 +106,9 @@ public class OrderService {
             walletService.releaseHeldCashForOrder(userId, order.getReservedCash(), order.getOrderId());
         }
         order.cancel();
-        return tradeOrderRepository.save(order);
+        TradeOrder savedOrder = tradeOrderRepository.save(order);
+        recordOrderEvent(savedOrder, "ORDER_CANCELLED");
+        return savedOrder;
     }
 
     @Transactional
@@ -122,10 +129,12 @@ public class OrderService {
         if (order.getSide() == OrderSide.BUY) {
             handleBuyOrderExecution(savedOrder, request.quantity(), executedValue, request.executionPrice());
         } else {
-            handleSellOrderExecution(savedOrder, request.quantity(), executedValue);
+            handleSellOrderExecution(savedOrder, request.quantity(), executedValue, request.executionPrice());
         }
 
-        return tradeOrderRepository.save(savedOrder);
+        TradeOrder updatedOrder = tradeOrderRepository.save(savedOrder);
+        recordOrderEvent(updatedOrder, "ORDER_EXECUTED");
+        return updatedOrder;
     }
 
     private void validateLimitOrder(PlaceOrderRequest request) {
@@ -140,12 +149,13 @@ public class OrderService {
         BigDecimal orderValue = executionPrice.multiply(BigDecimal.valueOf(order.getQuantity()));
         if (order.getSide() == OrderSide.BUY) {
             walletService.debitForBuyOrder(order.getUserId(), orderValue, savedOrder.getOrderId());
-            portfolioService.applyExecutedOrder(savedOrder, order.getQuantity());
+            portfolioService.applyExecutedOrder(savedOrder, order.getQuantity(), executionPrice);
         }
         if (order.getSide() == OrderSide.SELL) {
-            portfolioService.applyExecutedOrder(savedOrder, order.getQuantity());
+            portfolioService.applyExecutedOrder(savedOrder, order.getQuantity(), executionPrice);
             walletService.creditForSellOrder(order.getUserId(), orderValue, savedOrder.getOrderId());
         }
+        recordOrderEvent(savedOrder, "ORDER_EXECUTED");
         return savedOrder;
     }
 
@@ -171,11 +181,11 @@ public class OrderService {
         } else {
             walletService.debitForBuyOrder(order.getUserId(), executedValue, order.getOrderId());
         }
-        portfolioService.applyExecutedOrder(order, executedQuantity);
+        portfolioService.applyExecutedOrder(order, executedQuantity, executionPrice);
     }
 
-    private void handleSellOrderExecution(TradeOrder order, long executedQuantity, BigDecimal executedValue) {
-        portfolioService.applyExecutedOrder(order, executedQuantity);
+    private void handleSellOrderExecution(TradeOrder order, long executedQuantity, BigDecimal executedValue, BigDecimal executionPrice) {
+        portfolioService.applyExecutedOrder(order, executedQuantity, executionPrice);
         walletService.creditForSellOrder(order.getUserId(), executedValue, order.getOrderId());
     }
 
@@ -221,5 +231,26 @@ public class OrderService {
         if (availableQuantity < request.quantity()) {
             throw new IllegalArgumentException("Insufficient holdings to sell " + request.symbol());
         }
+    }
+
+    private void recordOrderEvent(TradeOrder order, String eventType) {
+        outboxService.record(
+                "TRADE_ORDER",
+                order.getOrderId().toString(),
+                eventType,
+                Map.ofEntries(
+                        Map.entry("orderId", order.getOrderId().toString()),
+                        Map.entry("userId", order.getUserId()),
+                        Map.entry("symbol", order.getSymbol()),
+                        Map.entry("side", order.getSide().name()),
+                        Map.entry("orderType", order.getOrderType().name()),
+                        Map.entry("quantity", order.getQuantity()),
+                        Map.entry("filledQuantity", order.getFilledQuantity()),
+                        Map.entry("remainingQuantity", order.getRemainingQuantity()),
+                        Map.entry("status", order.getStatus().name()),
+                        Map.entry("executedPrice", order.getExecutedPrice() == null ? "" : order.getExecutedPrice()),
+                        Map.entry("reservedCash", order.getReservedCash() == null ? "" : order.getReservedCash())
+                )
+        );
     }
 }

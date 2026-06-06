@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -70,6 +71,9 @@ public class TradeOrder {
 
     @Column
     private Instant cancelledAt;
+
+    @Version
+    private long version;
 
     protected TradeOrder() {
     }
@@ -206,5 +210,9 @@ public class TradeOrder {
 
     public Instant getCancelledAt() {
         return cancelledAt;
+    }
+
+    public long getVersion() {
+        return version;
     }
 }
