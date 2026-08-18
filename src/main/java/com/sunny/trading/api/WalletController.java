@@ -1,6 +1,7 @@
 package com.sunny.trading.api;
 
 import com.sunny.trading.api.request.DepositFundsRequest;
+import com.sunny.trading.api.request.WithdrawFundsRequest;
 import com.sunny.trading.api.response.LedgerEntryResponse;
 import com.sunny.trading.api.response.WalletResponse;
 import com.sunny.trading.service.WalletService;
@@ -31,6 +32,13 @@ public class WalletController {
     @PreAuthorize("hasRole('ADMIN')")
     public WalletResponse deposit(@Valid @RequestBody DepositFundsRequest request) {
         return WalletResponse.from(walletService.deposit(request));
+    }
+
+    @PostMapping("/withdrawals")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ADMIN')")
+    public WalletResponse withdraw(@Valid @RequestBody WithdrawFundsRequest request) {
+        return WalletResponse.from(walletService.withdraw(request));
     }
 
     @GetMapping("/users/{userId}")

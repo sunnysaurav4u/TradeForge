@@ -22,8 +22,6 @@ public class PortfolioController {
     @GetMapping("/users/{userId}/holdings")
     @PreAuthorize("hasRole('ADMIN') or #userId == authentication.name")
     public List<HoldingResponse> holdings(@PathVariable String userId) {
-        return portfolioService.listByUser(userId).stream()
-                .map(HoldingResponse::from)
-                .toList();
+        return portfolioService.listByUser(userId);
     }
 }

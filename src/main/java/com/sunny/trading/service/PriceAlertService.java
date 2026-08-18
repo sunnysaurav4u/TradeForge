@@ -10,6 +10,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class PriceAlertService {
@@ -17,17 +18,20 @@ public class PriceAlertService {
     private final UserAccountService userAccountService;
     private final InstrumentService instrumentService;
     private final NotificationService notificationService;
+    private final OutboxService outboxService;
 
     public PriceAlertService(
             PriceAlertRepository priceAlertRepository,
             UserAccountService userAccountService,
             InstrumentService instrumentService,
-            NotificationService notificationService
+            NotificationService notificationService,
+            OutboxService outboxService
     ) {
         this.priceAlertRepository = priceAlertRepository;
         this.userAccountService = userAccountService;
         this.instrumentService = instrumentService;
         this.notificationService = notificationService;
+        this.outboxService = outboxService;
     }
 
     public PriceAlert create(CreatePriceAlertRequest request) {
@@ -53,6 +57,19 @@ public class PriceAlertService {
         for (PriceAlert alert : activeAlerts) {
             if (alert.shouldTrigger(marketPrice.getLastTradedPrice())) {
                 alert.deactivate();
+                outboxService.record(
+                        "PRICE_ALERT",
+                        alert.getAlertId().toString(),
+                        "ALERT_TRIGGERED",
+                        Map.of(
+                                "alertId", alert.getAlertId().toString(),
+                                "userId", alert.getUserId(),
+                                "symbol", alert.getSymbol(),
+                                "condition", alert.getCondition().name(),
+                                "triggerPrice", alert.getTriggerPrice(),
+                                "marketPrice", marketPrice.getLastTradedPrice()
+                        )
+                );
                 notificationService.send(
                         alert.getUserId(),
                         alert.getSymbol(),

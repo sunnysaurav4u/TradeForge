@@ -6,6 +6,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.authentication.LockedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -49,6 +51,18 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.UNAUTHORIZED)
     public ErrorResponse handleBadCredentials(BadCredentialsException exception, HttpServletRequest request) {
         return errorResponse(request, "UNAUTHORIZED", "Invalid credentials", Map.of());
+    }
+
+    @ExceptionHandler(DisabledException.class)
+    @ResponseStatus(HttpStatus.UNAUTHORIZED)
+    public ErrorResponse handleDisabled(DisabledException exception, HttpServletRequest request) {
+        return errorResponse(request, "ACCOUNT_DISABLED", exception.getMessage(), Map.of());
+    }
+
+    @ExceptionHandler(LockedException.class)
+    @ResponseStatus(HttpStatus.UNAUTHORIZED)
+    public ErrorResponse handleLocked(LockedException exception, HttpServletRequest request) {
+        return errorResponse(request, "ACCOUNT_LOCKED", exception.getMessage(), Map.of());
     }
 
     @ExceptionHandler(Exception.class)

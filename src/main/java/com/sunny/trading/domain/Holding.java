@@ -6,6 +6,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -30,6 +31,12 @@ public class Holding {
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal averagePrice;
 
+    @Column(nullable = false, precision = 19, scale = 4)
+    private BigDecimal realizedPnl;
+
+    @Version
+    private long version;
+
     protected Holding() {
     }
 
@@ -38,9 +45,15 @@ public class Holding {
         this.symbol = symbol;
         this.quantity = quantity;
         this.averagePrice = averagePrice;
+        this.realizedPnl = BigDecimal.ZERO;
     }
 
     public void add(long quantity, BigDecimal price) {
+        if (this.quantity == 0) {
+            this.averagePrice = price;
+            this.quantity = quantity;
+            return;
+        }
         BigDecimal existingValue = averagePrice.multiply(BigDecimal.valueOf(this.quantity));
         BigDecimal addedValue = price.multiply(BigDecimal.valueOf(quantity));
         long newQuantity = this.quantity + quantity;
@@ -48,11 +61,16 @@ public class Holding {
         this.quantity = newQuantity;
     }
 
-    public void reduce(long quantity) {
+    public void reduce(long quantity, BigDecimal sellPrice) {
         if (this.quantity < quantity) {
             throw new IllegalArgumentException("Insufficient holdings for symbol: " + symbol);
         }
+        BigDecimal realizedForTrade = sellPrice.subtract(averagePrice).multiply(BigDecimal.valueOf(quantity));
+        this.realizedPnl = realizedPnl.add(realizedForTrade);
         this.quantity -= quantity;
+        if (this.quantity == 0) {
+            this.averagePrice = BigDecimal.ZERO;
+        }
     }
 
     public UUID getHoldingId() {
@@ -73,5 +91,13 @@ public class Holding {
 
     public BigDecimal getAveragePrice() {
         return averagePrice;
+    }
+
+    public BigDecimal getRealizedPnl() {
+        return realizedPnl;
+    }
+
+    public long getVersion() {
+        return version;
     }
 }
