@@ -2,6 +2,7 @@ package com.sunny.trading.api;
 
 import com.sunny.trading.api.response.SecurityAuditEventResponse;
 import com.sunny.trading.api.response.SecurityAuditEventArchiveResponse;
+import com.sunny.trading.api.response.SecurityAuditArchiveExportBatchResponse;
 import com.sunny.trading.api.response.SecurityAuditArchiveExportResponse;
 import com.sunny.trading.service.SecurityAuditArchiveService;
 import com.sunny.trading.service.SecurityAuditArchiveExportService;
@@ -61,5 +62,19 @@ public class SecurityAuditController {
                 result.filePath(),
                 result.exportedAt()
         );
+    }
+
+    @GetMapping("/archive/exports")
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<SecurityAuditArchiveExportBatchResponse> listExportBatches(
+            @RequestParam(required = false) String sinkType,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) Integer limit
+    ) {
+        int requestedSize = size != null ? size : (limit != null ? limit : 50);
+        return securityAuditArchiveExportService.listExportBatches(sinkType, page, requestedSize).stream()
+                .map(SecurityAuditArchiveExportBatchResponse::from)
+                .toList();
     }
 }

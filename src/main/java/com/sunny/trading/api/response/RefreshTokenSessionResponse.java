@@ -11,17 +11,19 @@ public record RefreshTokenSessionResponse(
         Instant expiresAt,
         Instant revokedAt,
         boolean active,
+        boolean currentSession,
         String createdIpAddress,
         String createdUserAgent,
         String deviceLabel
 ) {
-    public static RefreshTokenSessionResponse from(RefreshToken refreshToken) {
+    public static RefreshTokenSessionResponse from(RefreshToken refreshToken, boolean currentSession) {
         return new RefreshTokenSessionResponse(
                 refreshToken.getRefreshTokenId(),
                 refreshToken.getCreatedAt(),
                 refreshToken.getExpiresAt(),
                 refreshToken.getRevokedAt(),
                 refreshToken.isActiveAt(Instant.now()),
+                currentSession,
                 refreshToken.getCreatedIpAddress(),
                 refreshToken.getCreatedUserAgent(),
                 refreshToken.getDeviceLabel()

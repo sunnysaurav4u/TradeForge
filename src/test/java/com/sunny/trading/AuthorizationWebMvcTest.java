@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -127,12 +128,13 @@ class AuthorizationWebMvcTest {
     @WithMockUser(username = "trader1", roles = "TRADER")
     void traderCanListAndRevokeOwnSessions() throws Exception {
         UUID refreshTokenId = UUID.randomUUID();
-        when(authService.listSessions("trader1")).thenReturn(List.of(
+        when(authService.listSessions(anyString(), any())).thenReturn(List.of(
                 new RefreshTokenSessionResponse(
                         refreshTokenId,
                         Instant.parse("2026-05-06T10:15:30Z"),
                         Instant.parse("2026-05-20T10:15:30Z"),
                         null,
+                        true,
                         true,
                         "203.0.113.10",
                         "Mozilla/5.0",
@@ -144,6 +146,7 @@ class AuthorizationWebMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].refreshTokenId").value(refreshTokenId.toString()))
                 .andExpect(jsonPath("$[0].active").value(true))
+                .andExpect(jsonPath("$[0].currentSession").value(true))
                 .andExpect(jsonPath("$[0].createdIpAddress").value("203.0.113.10"))
                 .andExpect(jsonPath("$[0].createdUserAgent").value("Mozilla/5.0"))
                 .andExpect(jsonPath("$[0].deviceLabel").value("My MacBook"));
@@ -154,6 +157,14 @@ class AuthorizationWebMvcTest {
         mockMvc.perform(put("/api/auth/sessions/" + refreshTokenId + "/label")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsBytes(new UpdateSessionLabelRequest("Work Laptop"))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(put("/api/auth/sessions/current/label")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(new UpdateSessionLabelRequest("Current Laptop"))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/auth/sessions/revoke-others"))
                 .andExpect(status().isNoContent());
     }
 
@@ -332,5 +343,48 @@ class AuthorizationWebMvcTest {
                 .andExpect(jsonPath("$.exportedCount").value(5))
                 .andExpect(jsonPath("$.filePath").value("/tmp/security-audit-archive-export.jsonl"))
                 .andExpect(jsonPath("$.exportedAt").value("2026-06-06T12:15:30Z"));
+    }
+
+    @Test
+    @WithMockUser(username = "admin1", roles = "ADMIN")
+    void adminCanReadArchiveExportHistory() throws Exception {
+        when(securityAuditArchiveExportService.listExportBatches(null, 0, 50)).thenReturn(List.of(
+                new com.sunny.trading.domain.SecurityAuditArchiveExportBatch(
+                        UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+                        5,
+                        "/tmp/security-audit-archive-export.jsonl",
+                        "FILESYSTEM_JSONL",
+                        Instant.parse("2026-06-06T12:15:30Z")
+                )
+        ));
+
+        mockMvc.perform(get("/api/security-audit-events/archive/exports"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].exportBatchId").value("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"))
+                .andExpect(jsonPath("$[0].exportedCount").value(5))
+                .andExpect(jsonPath("$[0].sinkType").value("FILESYSTEM_JSONL"))
+                .andExpect(jsonPath("$[0].filePath").value("/tmp/security-audit-archive-export.jsonl"));
+    }
+
+    @Test
+    @WithMockUser(username = "admin1", roles = "ADMIN")
+    void adminCanFilterArchiveExportHistory() throws Exception {
+        when(securityAuditArchiveExportService.listExportBatches("OBJECT_STORAGE_COMPAT_JSONL", 1, 10)).thenReturn(List.of(
+                new com.sunny.trading.domain.SecurityAuditArchiveExportBatch(
+                        UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+                        3,
+                        "object-storage://security-audit-archive/archive-events/2026/06/30/export.jsonl",
+                        "OBJECT_STORAGE_COMPAT_JSONL",
+                        Instant.parse("2026-06-30T12:15:30Z")
+                )
+        ));
+
+        mockMvc.perform(get("/api/security-audit-events/archive/exports")
+                        .param("sinkType", "OBJECT_STORAGE_COMPAT_JSONL")
+                        .param("page", "1")
+                        .param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].exportBatchId").value("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"))
+                .andExpect(jsonPath("$[0].sinkType").value("OBJECT_STORAGE_COMPAT_JSONL"));
     }
 }

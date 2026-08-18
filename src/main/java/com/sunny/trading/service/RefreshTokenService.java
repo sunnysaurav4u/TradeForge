@@ -45,14 +45,14 @@ public class RefreshTokenService {
         String rawToken = UUID.randomUUID() + "." + UUID.randomUUID();
         Instant expiresAt = Instant.now().plus(refreshTokenTtl);
         RequestMetadataService.RequestMetadata requestMetadata = requestMetadataService.current();
-        refreshTokenRepository.save(new RefreshToken(
+        RefreshToken refreshToken = refreshTokenRepository.save(new RefreshToken(
                 userAccount.getUserId(),
                 hash(rawToken),
                 expiresAt,
                 requestMetadata.ipAddress(),
                 requestMetadata.userAgent()
         ));
-        return new RefreshTokenIssueResult(rawToken, expiresAt);
+        return new RefreshTokenIssueResult(rawToken, expiresAt, refreshToken.getRefreshTokenId());
     }
 
     @Transactional
@@ -142,6 +142,27 @@ public class RefreshTokenService {
         );
     }
 
+    @Transactional
+    public int revokeOtherSessionsForUser(String userId, UUID currentRefreshTokenId) {
+        int revokedCount = 0;
+        for (RefreshToken refreshToken : refreshTokenRepository.findAllByUserId(userId)) {
+            if (!refreshToken.getRefreshTokenId().equals(currentRefreshTokenId) && refreshToken.isActiveAt(Instant.now())) {
+                refreshToken.revoke();
+                revokedCount += 1;
+            }
+        }
+        securityAuditService.record(
+                userId,
+                userId,
+                "REFRESH_TOKEN_REVOKE_OTHERS",
+                Map.of(
+                        "currentRefreshTokenId", currentRefreshTokenId.toString(),
+                        "revokedCount", revokedCount
+                )
+        );
+        return revokedCount;
+    }
+
     private String hash(String token) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -151,6 +172,6 @@ public class RefreshTokenService {
         }
     }
 
-    public record RefreshTokenIssueResult(String token, Instant expiresAt) {
+    public record RefreshTokenIssueResult(String token, Instant expiresAt, UUID refreshTokenId) {
     }
 }

@@ -15,7 +15,7 @@ Use this section first in the next session. It is intentionally compact and curr
 - Auth today: JWT access tokens plus refresh tokens with Spring Security, roles `ADMIN` and `TRADER`
 - Persistence today: Spring Data JPA + Flyway, `ddl-auto=validate`
 - Eventing today: in-process Spring events plus a transactional outbox
-- Build status last verified: `mvn test` passed on June 6, 2026 with `24` tests run and `13` skipped because Docker was not reachable from this shell
+- Build status last verified: `mvn test` passed on June 30, 2026 with `26` tests run and `13` skipped because Docker was not reachable from this shell
 
 ### What Is Already Done
 
@@ -64,13 +64,21 @@ Use this section first in the next session. It is intentionally compact and curr
 - Traders can now assign friendly labels to their own refresh-token sessions through `PUT /api/auth/sessions/{refreshTokenId}/label`
 - Archived security audit events can now be exported to newline-delimited JSON files through `POST /api/security-audit-events/archive/exports`
 - Scheduled archive export is now configurable in the app config
+- Traders can now revoke all other active sessions through `POST /api/auth/sessions/revoke-others`
+- Session responses now expose `currentSession` so clients can highlight the active authenticated session
+- Admins can now read archive export history through `GET /api/security-audit-events/archive/exports`
+- Traders can now rename the current session directly through `PUT /api/auth/sessions/current/label`
+- Archive export now sits behind a sink abstraction with both filesystem and real S3-compatible object-storage implementations
+- Archive export history now supports repository-backed paging plus `sinkType` filtering, with `page` and `size` query params and `limit` kept as a compatibility alias
+- The S3-compatible archive export path now supports bucket, region, key prefix, optional custom endpoint, optional static credentials, and path-style access config
+- `docker-compose.yml` now includes an optional MinIO profile plus bucket bootstrap for local S3-compatible archive-export verification
 
 ### Important Current Gaps
 
 - Docker-backed integration tests run when Docker is healthy, but are currently skipped from this shell because Testcontainers cannot reach the Docker socket
-- No external archival destination exists yet; archival is currently database-backed rather than object-storage-backed
-- There is still no notion of a “current session” shortcut action such as rename-this-session or revoke-all-other-sessions
-- Archive export is currently filesystem-based rather than object-storage- or warehouse-based
+- No provider-specific deployment runbook exists yet for the new S3-compatible archive export path; bucket policy, IAM, lifecycle policy, and secret handling are still environment work
+- There is still no production secret-manager wiring for object-storage credentials; examples currently assume env vars
+- Archive export history is paged and filterable now, but not yet wrapped in a richer metadata envelope
 - No broker or exchange integration yet
 - Redis is provisioned but not meaningfully used yet
 - Reliability is still weaker than feature coverage
@@ -81,23 +89,40 @@ The next phase is now focused on reliability and test hardening before adding mo
 
 #### Immediate next implementation order
 
-1. Add a cloud/object-storage or warehouse-backed archive sink instead of only filesystem export.
-2. Add more session-management UX, for example revoke-all-other-sessions or mark current session.
+1. Add production secret-manager wiring or deployment manifests for the S3-compatible sink, including IAM, bucket policy, lifecycle policy, and secret management.
+2. Add richer export-history metadata or cursor-style responses if admin tooling needs more than flat paged lists.
 3. After that, decide whether to wire the outbox publisher to Kafka/Redis Streams or keep it DB-backed for longer.
 
 #### Concrete next plans
 
-1. Add `POST /api/auth/sessions/revoke-others` so a trader can keep the current session and revoke every other active refresh-token session.
-2. Add `isCurrentSession` support to session responses so the UI can clearly mark the token/session tied to the current authenticated context.
-3. Extend archive export from local JSONL files to a pluggable sink abstraction, starting with a filesystem implementation and preparing an object-storage implementation next.
-4. Add export history visibility for admins, including last export batch id, exported row count, and export timestamp.
-5. After the archive/export path is stronger, revisit the outbox and decide whether Kafka or Redis Streams is the right next reliability step.
+1. Add production deployment manifests or secret-manager examples around the new real S3-compatible sink.
+2. Add richer download/discovery ergonomics for admins if paged export history still feels too bare.
+3. After the archive/export path is stronger, revisit the outbox and decide whether Kafka or Redis Streams is the right next reliability step.
+
+#### Short next plans
+
+1. External sink:
+Harden the new S3-compatible export sink with secret-manager or deployment-manifest guidance, or add a second warehouse-style sink later if needed.
+
+2. Export visibility polish:
+Add richer response metadata or cursor-style pagination if export-batch history grows further.
+
+3. Reliability checkpoint:
+After the export path is stronger, run a focused review of whether the transactional outbox should stay DB-backed or move to Kafka or Redis Streams.
+
+#### Immediate build order
+
+1. Keep filesystem as the local default and harden the new S3-compatible cloud sink with deployment guidance, secret-manager examples, and optional provider presets.
+2. Keep `trading.security.audit.archive.export.sink-type` as the active selection knob and extend it only if provider-specific config needs a cleaner shape later.
+3. If admin tooling needs it, add richer response metadata on `GET /api/security-audit-events/archive/exports` beyond today’s `page`, `size`, `limit`, and `sinkType`.
+4. Keep tests around the cloud sink adapter and export-history query coverage green.
+5. After that, reassess whether the next highest-value move is Kafka/Redis Streams for outbox delivery or deeper order/execution correctness.
 
 #### Why this plan changed
 
 - Core trading behavior is already broad enough to justify test coverage first.
 - More features without integration tests will increase regression risk quickly.
-- Reliability work is now in a much better place, so a stronger export sink and a few final session-management ergonomics are the next highest-value moves.
+- Reliability work is now in a much better place, so a stronger export sink and then the outbox transport decision are the next highest-value moves.
 
 ### Resume Checklist For Next Session
 
@@ -105,7 +130,8 @@ The next phase is now focused on reliability and test hardening before adding mo
 2. Run `mvn test`.
 3. Start infra with `docker compose up -d postgres redis` if runtime verification is needed.
 4. Run `mvn test` to verify both WebMvc and Testcontainers suites stay green.
-5. Begin with `revoke all other sessions` and `current session` markers unless the priority shifts to external archive sink work.
+5. Begin with secret-manager or deployment-manifest guidance for the new cloud sink next.
+6. If that is deferred, the next smallest ops step is richer export-history response metadata.
 
 This project is now a Spring Boot trading-platform foundation inspired by apps like Kite. It is not a real broker integration yet; it provides the backend building blocks for instruments, market prices, users, orders, holdings, alerts, and notifications.
 
@@ -236,6 +262,7 @@ Each session response now includes:
 createdIpAddress
 createdUserAgent
 deviceLabel
+currentSession
 ```
 
 Revoke one of your own sessions:
@@ -252,6 +279,22 @@ curl -H "Authorization: Bearer $USER_TOKEN" \
   -X PUT http://localhost:8080/api/auth/sessions/<refreshTokenId>/label \
   -H "Content-Type: application/json" \
   -d '{"deviceLabel":"Work Laptop"}'
+```
+
+Rename the current session directly:
+
+```bash
+curl -H "Authorization: Bearer $USER_TOKEN" \
+  -X PUT http://localhost:8080/api/auth/sessions/current/label \
+  -H "Content-Type: application/json" \
+  -d '{"deviceLabel":"Current Laptop"}'
+```
+
+Revoke every other active session while keeping the current one:
+
+```bash
+curl -H "Authorization: Bearer $USER_TOKEN" \
+  -X POST http://localhost:8080/api/auth/sessions/revoke-others
 ```
 
 ## REST APIs
@@ -303,6 +346,7 @@ GET /api/security-audit-events?userId={userId}
 GET /api/security-audit-events/archive
 GET /api/security-audit-events/archive?userId={userId}
 POST /api/security-audit-events/archive/exports
+GET /api/security-audit-events/archive/exports
 ```
 
 Read security audit events:
@@ -326,6 +370,13 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
   -X POST http://localhost:8080/api/security-audit-events/archive/exports
 ```
 
+Read archive export history:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  http://localhost:8080/api/security-audit-events/archive/exports
+```
+
 Each audit event response now includes:
 
 ```text
@@ -345,6 +396,61 @@ TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_DIRECTORY
 TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_SCHEDULER_ENABLED
 TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_FIXED_DELAY_MS
 ```
+
+S3-compatible archive export settings:
+
+```text
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_SINK_TYPE
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_REGION
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_BUCKET
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_KEY_PREFIX
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_ENDPOINT
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_ACCESS_KEY
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_SECRET_KEY
+TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_PATH_STYLE_ACCESS
+```
+
+AWS S3 example:
+
+```bash
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_SINK_TYPE=object-storage
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_REGION=ap-south-1
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_BUCKET=tradeforge-security-audit
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_KEY_PREFIX=archive-events
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_PATH_STYLE_ACCESS=false
+export AWS_ACCESS_KEY_ID="<iam-access-key>"
+export AWS_SECRET_ACCESS_KEY="<iam-secret-key>"
+```
+
+MinIO example:
+
+```bash
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_SINK_TYPE=object-storage
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_REGION=us-east-1
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_BUCKET=security-audit-archive
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_KEY_PREFIX=archive-events
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_ENDPOINT=http://localhost:9000
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_ACCESS_KEY=minioadmin
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_SECRET_KEY=minioadmin
+export TRADING_SECURITY_AUDIT_ARCHIVE_EXPORT_OBJECT_STORAGE_PATH_STYLE_ACCESS=true
+```
+
+Start local MinIO with the optional Compose profile:
+
+```bash
+docker compose --profile object-storage up -d minio minio-init
+```
+
+Then start the application with the MinIO env block above. The bootstrap service creates the `security-audit-archive` bucket automatically.
+
+Recommended IAM and bucket policy baseline:
+
+- Grant only `s3:PutObject`, `s3:GetObject`, and `s3:ListBucket` for the specific audit-export bucket and prefix used by this app.
+- Do not grant delete permissions to the application identity unless you intentionally want the app to manage retention in object storage too.
+- Keep bucket access private; exported audit data should not be publicly readable.
+- Prefer short-lived credentials from an instance profile, task role, IRSA, or workload identity instead of long-lived static secrets in production.
+- Add bucket lifecycle rules so old export objects transition or expire according to your audit-retention policy.
+- If audit exports are sensitive, enforce server-side encryption such as SSE-S3 or SSE-KMS at the bucket policy level.
 
 ### Instruments
 

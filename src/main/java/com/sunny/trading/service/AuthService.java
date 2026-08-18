@@ -12,6 +12,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.LockedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -88,9 +89,10 @@ public class AuthService {
         ));
     }
 
-    public List<RefreshTokenSessionResponse> listSessions(String userId) {
+    public List<RefreshTokenSessionResponse> listSessions(String userId, Object authentication) {
+        UUID currentSessionId = currentSessionId(authentication);
         return refreshTokenService.listSessionsForUser(userId).stream()
-                .map(RefreshTokenSessionResponse::from)
+                .map(refreshToken -> RefreshTokenSessionResponse.from(refreshToken, refreshToken.getRefreshTokenId().equals(currentSessionId)))
                 .toList();
     }
 
@@ -102,9 +104,17 @@ public class AuthService {
         refreshTokenService.updateSessionLabelForUser(userId, refreshTokenId, request.deviceLabel());
     }
 
+    public void updateCurrentSessionLabel(String userId, Object authentication, UpdateSessionLabelRequest request) {
+        refreshTokenService.updateSessionLabelForUser(userId, currentSessionId(authentication), request.deviceLabel());
+    }
+
+    public void revokeOtherSessions(String userId, Object authentication) {
+        refreshTokenService.revokeOtherSessionsForUser(userId, currentSessionId(authentication));
+    }
+
     private LoginResponse issueTokens(UserAccount userAccount) {
-        JwtTokenService.TokenIssueResult accessToken = jwtTokenService.issueAccessToken(userAccount);
         RefreshTokenService.RefreshTokenIssueResult refreshToken = refreshTokenService.issue(userAccount);
+        JwtTokenService.TokenIssueResult accessToken = jwtTokenService.issueAccessToken(userAccount, refreshToken.refreshTokenId());
         return new LoginResponse(
                 "Bearer",
                 accessToken.token(),
@@ -114,6 +124,16 @@ public class AuthService {
                 userAccount.getUserId(),
                 userAccount.getRole()
         );
+    }
+
+    private UUID currentSessionId(Object authentication) {
+        if (authentication instanceof JwtAuthenticationToken jwtAuthenticationToken) {
+            String sessionId = jwtAuthenticationToken.getToken().getClaimAsString("session_id");
+            if (sessionId != null && !sessionId.isBlank()) {
+                return UUID.fromString(sessionId);
+            }
+        }
+        throw new IllegalArgumentException("Current session context is unavailable");
     }
 
     private void validateAccountState(UserAccount userAccount) {

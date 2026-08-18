@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 
 @Service
 public class JwtTokenService {
@@ -27,7 +28,7 @@ public class JwtTokenService {
         this.accessTokenTtl = Duration.ofMinutes(accessTokenTtlMinutes);
     }
 
-    public TokenIssueResult issueAccessToken(UserAccount userAccount) {
+    public TokenIssueResult issueAccessToken(UserAccount userAccount, UUID refreshTokenId) {
         Instant issuedAt = Instant.now();
         Instant expiresAt = issuedAt.plus(accessTokenTtl);
         JwtClaimsSet claims = JwtClaimsSet.builder()
@@ -36,6 +37,7 @@ public class JwtTokenService {
                 .expiresAt(expiresAt)
                 .subject(userAccount.getUserId())
                 .claim("role", userAccount.getRole().name())
+                .claim("session_id", refreshTokenId.toString())
                 .build();
         String token = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(() -> "HS256").build(), claims)).getTokenValue();
         return new TokenIssueResult(token, expiresAt);

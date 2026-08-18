@@ -49,7 +49,7 @@ public class AuthController {
 
     @GetMapping("/sessions")
     public List<RefreshTokenSessionResponse> listSessions(Authentication authentication) {
-        return authService.listSessions(authentication.getName());
+        return authService.listSessions(authentication.getName(), authentication);
     }
 
     @DeleteMapping("/sessions/{refreshTokenId}")
@@ -66,5 +66,20 @@ public class AuthController {
             Authentication authentication
     ) {
         authService.updateSessionLabel(authentication.getName(), refreshTokenId, request);
+    }
+
+    @PutMapping("/sessions/current/label")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void updateCurrentSessionLabel(
+            @Valid @RequestBody UpdateSessionLabelRequest request,
+            Authentication authentication
+    ) {
+        authService.updateCurrentSessionLabel(authentication.getName(), authentication, request);
+    }
+
+    @PostMapping("/sessions/revoke-others")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void revokeOtherSessions(Authentication authentication) {
+        authService.revokeOtherSessions(authentication.getName(), authentication);
     }
 }
